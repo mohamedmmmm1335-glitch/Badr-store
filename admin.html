@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>LUXE | لوحة الأدمن</title>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=Cairo:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+
+<script type="module">
+// ══════════════════════════════════════════════════════════════
+//  ⚙️ CONFIG — نفس بيانات index.html
+// ══════════════════════════════════════════════════════════════
+const FIREBASE_CONFIG = {
+  apiKey:            "AIzaSyBzP4xY1pRIE7ZMh6YG-bavyDzw-45Fw8E",
+  authDomain:        "seif-store-5c90f.firebaseapp.com",
+  projectId:         "seif-store-5c90f",
+  storageBucket:     "seif-store-5c90f.firebasestorage.app",
+  messagingSenderId: "465213204654",
+  appId:             "1:465213204654:web:6d2c89b974ff58a5a3253f",
+};
+const API_URL = "https://YOUR_RAILWAY_URL"; // ← غير ده بعد Railway
+
+// ══════════════════════════════════════════════════════════════
+//  Firebase
+// ══════════════════════════════════════════════════════════════
+import { initializeApp }     from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+const app  = initializeApp(FIREBASE_CONFIG);
+const auth = getAuth(app);
+
+// ══════════════════════════════════════════════════════════════
+//  API Helper
+// ══════════════════════════════════════════════════════════════
+async function api(path, method = "GET", body = null) {
+  const headers = { "Content-Type": "application/json" };
+  if (auth.currentUser) headers["Authorization"] = "Bearer " + await auth.currentUser.getIdToken();
+  const opts = { method, headers };
+  if (body) opts.body = JSON.stringify(body);
+  const res  = await fetch(API_URL + path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "فشل الطلب");
+  return data;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TOAST
+// ══════════════════════════════════════════════════════════════
+function toast(msg, type = "success") {
+  const t = document.createElement("div");
+  t.className = "toast " + type;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("show"), 10);
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 3500);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  STATE
+// ══════════════════════════════════════════════════════════════
+let currentTab = "dashboard";
+let allOrders  = [];
+let allProducts = [];
+
+// ══════════════════════════════════════════════════════════════
+//  AUTH GUARD
+// ══════════════════════════════════════════════════════════════
+onAuthStateChanged(auth, async (user) => {
+  if (!user) { showLogin(); return; }
+  // التحقق إن المستخدم Admin
+  try {
+    const profile = await api("/api/users/me");
+    if (profile.role !== "admin") {
+      document.getElementById("root").innerHTML = `
+        <div class="denied">
+          <div style="font-size:80px">🚫</div>
+          <h2>مش مسموح</h2>
+          <p>الصفحة دي للأدمن بس</p>
+          <button class="btn btn-primary" onclick="doLogout()">خروج</button>
+        </div>`;
+      return;
+    }
+    showDashboard(user);
+  } catch {
+    showLogin();
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
+//  LOGIN PAGE
+// ══════════════════════════════════════════════════════════════
+function showLogin() {
+  document.getElementById("root").innerHTML = `
+    <div class="login-page">
+      <div class="login-card">
+        <div class="login-logo">LUXE</div>
+        <h2 class="login-title">لوحة التحكم</h2>
+        <p class="login-sub">أدمن فقط</p>
+        <div class="form-group"><label class="form-label">البريد الإلكتروني</label><input class="form-input" id="l-email" type="email" placeholder="admin@email.com"/></div>
+        <div class="form-group" style="margin-top:14px"><label class="form-label">كلمة المرور</label><input class="form-input" id="l-pass" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter')doAdminLogin()"/></div>
+        <button class="btn btn-primary btn-full" style="margin-top:20px" onclick="doAdminLogin()">دخول</button>
+      </div>
+    </div>`;
+}
+
+window.doAdminLogin = async () => {
+  const e = document.getElementById("l-email").value;
+  const p = document.getElementById("l-pass").value;
+  if (!e || !p) { toast("❗ أدخل البريد وكلمة المرور", "error"); return; }
+  try {
+    await signInWithEmailAndPassword(auth, e, p);
+  } catch {
+    toast("❗ بيانات غير صحيحة", "error");
+  }
+};
+
+window.doLogout = async () => { await signOut(auth); showLogin(); };
+
+// ══════════════════════════════════════════════════════════════
+//  DASHBOARD SHELL
+// ══════════════════════════════════════════════════════════════
+function showDashboard(user) {
+  document.getElementById("root").innerHTML = `
+    <div class="admin-layout">
+      <!-- Sidebar -->
+      <aside class="sidebar" id="sidebar">
+        <div class="sb-logo">LUXE <span>أدمن</span></div>
+        <nav class="sb-nav">
+          <button class="sb-btn active" id="tab-dashboard" onclick="switchTab('dashboard')">📊 الرئيسية</button>
+          <button class="sb-btn" id="tab-orders"    onclick="switchTab('orders')">📦 الطلبات</button>
+          <button class="sb-btn" id="tab-products"  onclick="switchTab('products')">👗 المنتجات</button>
+          <button class="sb-btn" id="tab-add"       onclick="switchTab('add')">➕ إضافة منتج</button>
+        </nav>
+        <div class="sb-user">
+          <p>${user.email}</p>
+          <button class="btn btn-ghost btn-sm btn-full" onclick="doLogout()">🚪 خروج</button>
+        </div>
+      </aside>
+
+      <!-- Main -->
+      <div class="admin-main">
+        <header class="admin-header">
+          <button class="hamburger" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+          <h1 id="page-title" class="admin-page-title">الرئيسية</h1>
+        </header>
+        <div class="admin-content" id="admin-content">
+          <div class="loading-screen"><div class="spinner"></div></div>
+        </div>
+      </div>
+    </div>`;
+
+  switchTab("dashboard");
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TAB SWITCHER
+// ══════════════════════════════════════════════════════════════
+window.switchTab = (tab) => {
+  currentTab = tab;
+  document.querySelectorAll(".sb-btn").forEach(b => b.classList.remove("active"));
+  const btn = document.getElementById("tab-" + tab);
+  if (btn) btn.classList.add("active");
+  document.getElementById("sidebar").classList.remove("open");
+
+  const titles = { dashboard:"الرئيسية", orders:"الطلبات", products:"المنتجات", add:"إضافة منتج" };
+  document.getElementById("page-title").textContent = titles[tab] || "";
+
+  const content = document.getElementById("admin-content");
+  content.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+
+  if (tab === "dashboard") renderDashboard();
+  else if (tab === "orders")   renderOrders();
+  else if (tab === "products") renderProducts();
+  else if (tab === "add")      renderAddProduct();
+};
+
+// ══════════════════════════════════════════════════════════════
+//  TAB: DASHBOARD
+// ══════════════════════════════════════════════════════════════
+async function renderDashboard() {
+  const el = document.getElementById("admin-content");
+  try {
+    const [ordersData, productsData] = await Promise.all([
+      api("/api/orders"),
+      api("/api/products?limit=100"),
+    ]);
+    allOrders   = ordersData;
+    allProducts = productsData.products;
+
+    const total    = allOrders.reduce((s, o) => s + (o.total || 0), 0);
+    const pending  = allOrders.filter(o => o.status === "pending").length;
+    const shipped  = allOrders.filter(o => o.status === "shipped").length;
+    const delivered= allOrders.filter(o => o.status === "delivered").length;
+
+    const recentOrders = [...allOrders].slice(0, 6);
+
+    el.innerHTML = `
+      <!-- Stats -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-icon">💰</div>
+          <div class="stat-info">
+            <p class="stat-label">إجمالي المبيعات</p>
+            <h2 class="stat-val">${total.toLocaleString("ar-EG")} ج.م</h2>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">📦</div>
+          <div class="stat-info">
+            <p class="stat-label">كل الطلبات</p>
+            <h2 class="stat-val">${allOrders.length}</h2>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">⏳</div>
+          <div class="stat-info">
+            <p class="stat-label">قيد الانتظار</p>
+            <h2 class="stat-val">${pending}</h2>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">👗</div>
+          <div class="stat-info">
+            <p class="stat-label">المنتجات</p>
+            <h2 class="stat-val">${allProducts.length}</h2>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent Orders -->
+      <div class="section-card">
+        <div class="sc-header">
+          <h3>آخر الطلبات</h3>
+          <button class="btn btn-outline btn-sm" onclick="switchTab('orders')">عرض الكل</button>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>رقم الطلب</th><th>العميل</th><th>المبلغ</th><th>الحالة</th><th>تغيير الحالة</th></tr></thead>
+            <tbody>
+              ${recentOrders.map(o => orderRow(o)).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } catch (err) {
+    el.innerHTML = `<div class="empty-state"><p>❗ ${err.message}</p></div>`;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TAB: ORDERS
+// ══════════════════════════════════════════════════════════════
+async function renderOrders(filterStatus = "") {
+  const el = document.getElementById("admin-content");
+  try {
+    if (!allOrders.length) allOrders = await api("/api/orders");
+    const filtered = filterStatus ? allOrders.filter(o => o.status === filterStatus) : allOrders;
+
+    el.innerHTML = `
+      <div class="filters-bar">
+        ${["","pending","confirmed","processing","shipped","delivered","cancelled"].map(s => `
+          <button class="filter-chip ${filterStatus===s?"active":""}" onclick="filterOrders('${s}')">
+            ${s ? STATUS_AR[s] : "الكل"} ${s ? "("+allOrders.filter(o=>o.status===s).length+")" : "("+allOrders.length+")"}
+          </button>`).join("")}
+      </div>
+      <div class="section-card">
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>رقم الطلب</th><th>العميل</th><th>العنوان</th><th>المبلغ</th><th>الدفع</th><th>الحالة</th><th>تغيير</th></tr></thead>
+            <tbody>
+              ${filtered.length
+                ? filtered.map(o => orderRowFull(o)).join("")
+                : `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--gray-5)">لا توجد طلبات</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  } catch (err) {
+    el.innerHTML = `<div class="empty-state"><p>❗ ${err.message}</p></div>`;
+  }
+}
+
+window.filterOrders = (status) => renderOrders(status);
+
+const STATUS_AR = { pending:"قيد الانتظار", confirmed:"تم التأكيد", processing:"قيد التجهيز", shipped:"في الشحن", delivered:"تم التسليم", cancelled:"ملغي" };
+const STATUS_CL = { pending:"warn", confirmed:"info", processing:"gray", shipped:"blue", delivered:"success", cancelled:"error" };
+const STATUSES  = ["pending","confirmed","processing","shipped","delivered","cancelled"];
+
+function statusBadge(s) {
+  return `<span class="badge badge-${STATUS_CL[s]||"gray"}">${STATUS_AR[s]||s}</span>`;
+}
+
+function statusSelect(orderId, current) {
+  return `<select class="status-select" onchange="updateStatus('${orderId}',this.value)">
+    ${STATUSES.map(s => `<option value="${s}" ${s===current?"selected":""}>${STATUS_AR[s]}</option>`).join("")}
+  </select>`;
+}
+
+function orderRow(o) {
+  return `<tr>
+    <td><span class="order-num">${o.orderNumber}</span></td>
+    <td>${o.shippingAddress?.fullName || o.userEmail || "—"}</td>
+    <td><strong>${o.total?.toLocaleString("ar-EG")} ج.م</strong></td>
+    <td>${statusBadge(o.status)}</td>
+    <td>${statusSelect(o.id, o.status)}</td>
+  </tr>`;
+}
+
+function orderRowFull(o) {
+  const pay = { cash_on_delivery:"💵 كاش", instapay:"📱 إنستاباي", vodafone_cash:"💳 فودافون" };
+  return `<tr>
+    <td><span class="order-num">${o.orderNumber}</span></td>
+    <td>
+      <strong>${o.shippingAddress?.fullName || "—"}</strong><br>
+      <small style="color:var(--gray-5)">${o.shippingAddress?.phone || ""}</small>
+    </td>
+    <td>
+      <small>${o.shippingAddress?.street || ""}</small><br>
+      <small style="color:var(--gray-5)">${o.shippingAddress?.city || ""}، ${o.shippingAddress?.governorate || ""}</small>
+    </td>
+    <td><strong>${o.total?.toLocaleString("ar-EG")} ج.م</strong><br><small>(${o.items?.length} منتج)</small></td>
+    <td><small>${pay[o.paymentMethod] || o.paymentMethod}</small></td>
+    <td>${statusBadge(o.status)}</td>
+    <td>${statusSelect(o.id, o.status)}</td>
+  </tr>`;
+}
+
+window.updateStatus = async (orderId, status) => {
+  try {
+    await api(`/api/orders/${orderId}/status`, "PATCH", { status });
+    const order = allOrders.find(o => o.id === orderId);
+    if (order) order.status = status;
+    toast("✅ تم تحديث الحالة");
+  } catch (err) {
+    toast("❗ " + err.message, "error");
+  }
+};
+
+// ══════════════════════════════════════════════════════════════
+//  TAB: PRODUCTS
+// ══════════════════════════════════════════════════════════════
+async function renderProducts() {
+  const el = document.getElementById("admin-content");
+  try {
+    const data  = await api("/api/products?limit=100");
+    allProducts = data.products;
+
+    el.innerHTML = `
+      <div class="sc-header" style="margin-bottom:20px">
+        <h3>${allProducts.length} منتج</h3>
+        <button class="btn btn-primary btn-sm" onclick="switchTab('add')">➕ إضافة منتج</button>
+      </div>
+      <div class="products-admin-grid">
+        ${allProducts.map(p => `
+          <div class="pa-card">
+            <div class="pa-img">
+              ${p.images?.[0] ? `<img src="${p.images[0]}" alt="${p.name}"/>` : `<div class="pa-ph">🛍️</div>`}
+              ${p.stock===0 ? `<span class="sold-out">نفد</span>` : ""}
+            </div>
+            <div class="pa-info">
+              <p class="pa-cat">${p.category}</p>
+              <h3 class="pa-name">${p.name}</h3>
+              <p class="pa-price">${p.price.toLocaleString("ar-EG")} ج.م</p>
+              <p class="pa-stock">المخزون: <strong>${p.stock}</strong></p>
+            </div>
+            <div class="pa-actions">
+              <button class="btn btn-outline btn-sm" onclick="editProduct('${p.id}')">✏️ تعديل</button>
+              <button class="btn btn-sm" style="background:#f8d7da;color:#721c24;border:none" onclick="deleteProduct('${p.id}','${p.name.replace(/'/g,"\\'")}')">🗑️ حذف</button>
+            </div>
+          </div>`).join("")}
+      </div>`;
+  } catch (err) {
+    el.innerHTML = `<div class="empty-state"><p>❗ ${err.message}</p></div>`;
+  }
+}
+
+window.deleteProduct = async (id, name) => {
+  if (!confirm(`هتحذف "${name}"؟`)) return;
+  try {
+    await api(`/api/products/${id}`, "DELETE");
+    allProducts = allProducts.filter(p => p.id !== id);
+    toast("✅ تم الحذف");
+    renderProducts();
+  } catch (err) {
+    toast("❗ " + err.message, "error");
+  }
+};
+
+window.editProduct = (id) => {
+  const p = allProducts.find(x => x.id === id);
+  if (!p) return;
+  renderAddProduct(p);
+  document.getElementById("tab-add").classList.add("active");
+  document.querySelectorAll(".sb-btn").forEach(b => { if (b.id !== "tab-add") b.classList.remove("active"); });
+  document.getElementById("page-title").textContent = "تعديل منتج";
+};
+
+// ══════════════════════════════════════════════════════════════
+//  TAB: ADD / EDIT PRODUCT
+// ══════════════════════════════════════════════════════════════
+function renderAddProduct(existing = null) {
+  const el = document.getElementById("admin-content");
+  const p  = existing || {};
+  const isEdit = !!existing;
+
+  el.innerHTML = `
+    <div class="form-card">
+      <h3 class="form-card-title">${isEdit ? "✏️ تعديل: " + p.name : "➕ إضافة منتج جديد"}</h3>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label class="form-label">اسم المنتج *</label>
+          <input class="form-input" id="pf-name" value="${p.name||""}" placeholder="تيشيرت قطن"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">السعر (ج.م) *</label>
+          <input class="form-input" id="pf-price" type="number" value="${p.price||""}" placeholder="299"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">الفئة *</label>
+          <select class="form-select" id="pf-cat">
+            ${["men","women","kids","sport","accessories"].map(c => `<option value="${c}" ${p.category===c?"selected":""}>${{men:"رجالي",women:"حريمي",kids:"أطفال",sport:"رياضي",accessories:"إكسسوارات"}[c]}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">المخزون</label>
+          <input class="form-input" id="pf-stock" type="number" value="${p.stock||0}" placeholder="50"/>
+        </div>
+        <div class="form-group form-full">
+          <label class="form-label">الوصف</label>
+          <textarea class="form-textarea" id="pf-desc" placeholder="وصف المنتج...">${p.description||""}</textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label">المقاسات (افصل بفاصلة)</label>
+          <input class="form-input" id="pf-sizes" value="${(p.sizes||[]).join(",")}" placeholder="S,M,L,XL"/>
+        </div>
+        <div class="form-group">
+          <label class="form-label">الألوان (افصل بفاصلة)</label>
+          <input class="form-input" id="pf-colors" value="${(p.colors||[]).join(",")}" placeholder="أبيض,أسود,رمادي"/>
+        </div>
+        <div class="form-group form-full">
+          <label class="form-label">روابط الصور (كل رابط في سطر)</label>
+          <textarea class="form-textarea" id="pf-images" placeholder="https://example.com/img1.jpg&#10;https://example.com/img2.jpg" style="min-height:100px">${(p.images||[]).join("\n")}</textarea>
+          <small style="color:var(--gray-5);margin-top:4px;display:block">استخدم روابط صور من Imgur أو Cloudinary أو أي host</small>
+        </div>
+      </div>
+
+      <!-- Image Preview -->
+      <div id="img-preview" class="img-preview"></div>
+      <button class="btn btn-ghost btn-sm" style="margin-bottom:20px" onclick="previewImages()">👁️ معاينة الصور</button>
+
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="${isEdit ? `saveEditProduct('${p.id}')` : "saveNewProduct()"}">
+          ${isEdit ? "💾 حفظ التعديلات" : "➕ إضافة المنتج"}
+        </button>
+        <button class="btn btn-ghost" onclick="switchTab('products')">إلغاء</button>
+      </div>
+    </div>`;
+}
+
+window.previewImages = () => {
+  const urls = document.getElementById("pf-images").value.split("\n").map(u => u.trim()).filter(Boolean);
+  const preview = document.getElementById("img-preview");
+  preview.innerHTML = urls.map(u => `<img src="${u}" onerror="this.style.display='none'" alt="preview"/>`).join("");
+};
+
+function getProductForm() {
+  return {
+    name:        document.getElementById("pf-name").value.trim(),
+    price:       Number(document.getElementById("pf-price").value),
+    category:    document.getElementById("pf-cat").value,
+    stock:       Number(document.getElementById("pf-stock").value),
+    description: document.getElementById("pf-desc").value.trim(),
+    sizes:       document.getElementById("pf-sizes").value.split(",").map(s=>s.trim()).filter(Boolean),
+    colors:      document.getElementById("pf-colors").value.split(",").map(s=>s.trim()).filter(Boolean),
+    images:      document.getElementById("pf-images").value.split("\n").map(s=>s.trim()).filter(Boolean),
+  };
+}
+
+window.saveNewProduct = async () => {
+  const data = getProductForm();
+  if (!data.name || !data.price || !data.category) { toast("❗ أكمل الحقول المطلوبة", "error"); return; }
+  try {
+    await api("/api/products", "POST", data);
+    toast("✅ تم إضافة المنتج!");
+    allProducts = [];
+    switchTab("products");
+  } catch (err) { toast("❗ " + err.message, "error"); }
+};
+
+window.saveEditProduct = async (id) => {
+  const data = getProductForm();
+  if (!data.name || !data.price) { toast("❗ أكمل الحقول المطلوبة", "error"); return; }
+  try {
+    await api(`/api/products/${id}`, "PUT", data);
+    toast("✅ تم الحفظ!");
+    allProducts = [];
+    switchTab("products");
+  } catch (err) { toast("❗ " + err.message, "error"); }
+};
+
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Cairo',sans-serif;background:#f0ede8;color:#0a0a0a;direction:rtl;min-height:100vh}
+
+:root{
+  --black:#0a0a0a;--white:#fafaf8;--gold:#c9a84c;--gold-l:#e8c97a;
+  --cream:#f5f0e8;--gray-1:#f0ede8;--gray-2:#e0dbd0;--gray-5:#9e9890;
+  --gray-6:#5c5650;--sidebar:#111;
+  --err:#c0392b;--suc:#27ae60;--radius:4px;
+  --shadow:0 4px 24px rgba(10,10,10,.08);--shadow-lg:0 12px 48px rgba(10,10,10,.16);
+}
+
+/* ── Layout ── */
+.admin-layout{display:grid;grid-template-columns:240px 1fr;min-height:100vh}
+
+/* ── Sidebar ── */
+.sidebar{background:var(--sidebar);color:var(--white);display:flex;flex-direction:column;padding:0;position:sticky;top:0;height:100vh;overflow-y:auto}
+.sb-logo{font-family:'Playfair Display',serif;font-size:22px;font-weight:900;letter-spacing:.1em;padding:28px 24px 20px;border-bottom:1px solid #222}
+.sb-logo span{color:var(--gold);font-size:10px;margin-right:4px;letter-spacing:.2em}
+.sb-nav{display:flex;flex-direction:column;gap:4px;padding:16px 12px;flex:1}
+.sb-btn{display:flex;align-items:center;gap:10px;padding:12px 16px;background:none;border:none;border-radius:var(--radius);font-family:'Cairo',sans-serif;font-size:14px;font-weight:600;color:#aaa;cursor:pointer;transition:all .2s;text-align:right;width:100%}
+.sb-btn:hover{background:#222;color:var(--white)}
+.sb-btn.active{background:var(--gold);color:var(--black)}
+.sb-user{padding:16px 20px;border-top:1px solid #222;font-size:12px;color:#666}
+.sb-user p{margin-bottom:10px;word-break:break-all}
+
+/* ── Main ── */
+.admin-main{display:flex;flex-direction:column;min-height:100vh;overflow:hidden}
+.admin-header{background:var(--white);border-bottom:1px solid var(--gray-2);padding:0 28px;height:64px;display:flex;align-items:center;gap:16px;position:sticky;top:0;z-index:50;box-shadow:var(--shadow)}
+.admin-page-title{font-family:'Playfair Display',serif;font-size:22px;font-weight:900}
+.admin-content{padding:28px;flex:1;overflow-y:auto}
+
+/* ── Stats ── */
+.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:20px;margin-bottom:28px}
+.stat-card{background:var(--white);border-radius:var(--radius);border:1px solid var(--gray-2);padding:24px;display:flex;align-items:center;gap:20px;box-shadow:var(--shadow)}
+.stat-icon{font-size:36px;width:56px;height:56px;display:flex;align-items:center;justify-content:center;background:var(--cream);border-radius:50%;flex-shrink:0}
+.stat-label{font-size:12px;color:var(--gray-6);font-weight:600;letter-spacing:.04em;margin-bottom:4px}
+.stat-val{font-family:'Playfair Display',serif;font-size:26px;font-weight:900;line-height:1}
+
+/* ── Section Card ── */
+.section-card{background:var(--white);border-radius:var(--radius);border:1px solid var(--gray-2);padding:24px;box-shadow:var(--shadow)}
+.sc-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+.sc-header h3{font-size:16px;font-weight:700}
+
+/* ── Table ── */
+.table-wrap{overflow-x:auto}
+.admin-table{width:100%;border-collapse:collapse;font-size:14px}
+.admin-table th{text-align:right;padding:12px 16px;background:var(--gray-1);font-size:12px;font-weight:700;letter-spacing:.04em;color:var(--gray-6);border-bottom:1px solid var(--gray-2);white-space:nowrap}
+.admin-table td{padding:12px 16px;border-bottom:1px solid var(--gray-1);vertical-align:middle}
+.admin-table tr:last-child td{border-bottom:none}
+.admin-table tr:hover td{background:#fafaf5}
+.order-num{font-family:'Playfair Display',serif;font-weight:700;font-size:13px;color:var(--gold)}
+.status-select{padding:6px 10px;border:1.5px solid var(--gray-2);border-radius:var(--radius);font-family:'Cairo',sans-serif;font-size:13px;font-weight:600;background:var(--white);cursor:pointer;outline:none;color:var(--black)}
+.status-select:focus{border-color:var(--gold)}
+
+/* ── Filters ── */
+.filters-bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+.filter-chip{padding:7px 16px;border:1.5px solid var(--gray-2);border-radius:100px;background:var(--white);font-family:'Cairo',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:all .2s;color:var(--gray-6)}
+.filter-chip:hover{border-color:var(--black);color:var(--black)}
+.filter-chip.active{background:var(--black);color:var(--white);border-color:var(--black)}
+
+/* ── Products Grid ── */
+.products-admin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:20px}
+.pa-card{background:var(--white);border:1px solid var(--gray-2);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow);transition:transform .2s}
+.pa-card:hover{transform:translateY(-2px)}
+.pa-img{aspect-ratio:3/4;background:var(--gray-1);position:relative;overflow:hidden}
+.pa-img img{width:100%;height:100%;object-fit:cover}
+.pa-ph{display:flex;align-items:center;justify-content:center;height:100%;font-size:50px;color:var(--gray-5)}
+.sold-out{position:absolute;top:8px;right:8px;background:var(--black);color:var(--white);font-size:10px;font-weight:700;padding:3px 8px;border-radius:2px}
+.pa-info{padding:12px 14px}
+.pa-cat{font-size:10px;color:var(--gold);font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:3px}
+.pa-name{font-size:14px;font-weight:700;margin-bottom:4px}
+.pa-price{font-weight:700;font-size:15px;font-family:'Playfair Display',serif;margin-bottom:4px}
+.pa-stock{font-size:12px;color:var(--gray-6)}
+.pa-actions{display:flex;gap:8px;padding:0 14px 14px}
+.pa-actions .btn{flex:1;font-size:12px;padding:8px}
+
+/* ── Add Product Form ── */
+.form-card{background:var(--white);border:1px solid var(--gray-2);border-radius:var(--radius);padding:28px;max-width:900px;box-shadow:var(--shadow)}
+.form-card-title{font-size:18px;font-weight:700;margin-bottom:24px;padding-bottom:14px;border-bottom:1px solid var(--gray-2)}
+.form-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px}
+.form-full{grid-column:1/-1}
+.img-preview{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.img-preview img{width:80px;height:100px;object-fit:cover;border-radius:var(--radius);border:1px solid var(--gray-2)}
+
+/* ── Forms ── */
+.form-group{display:flex;flex-direction:column;gap:6px}
+.form-label{font-size:13px;font-weight:600;color:var(--gray-6)}
+.form-input,.form-select,.form-textarea{width:100%;padding:11px 14px;border:1.5px solid var(--gray-2);border-radius:var(--radius);background:var(--white);font-family:'Cairo',sans-serif;font-size:14px;color:var(--black);outline:none;appearance:none;transition:border-color .2s}
+.form-input:focus,.form-select:focus,.form-textarea:focus{border-color:var(--gold)}
+.form-textarea{resize:vertical;min-height:80px}
+
+/* ── Buttons ── */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 24px;font-family:'Cairo',sans-serif;font-size:14px;font-weight:600;cursor:pointer;border:none;border-radius:var(--radius);transition:all .2s}
+.btn-primary{background:var(--black);color:var(--white)}
+.btn-primary:hover{background:#333}
+.btn-outline{background:transparent;color:var(--black);border:1.5px solid var(--black)}
+.btn-outline:hover{background:var(--black);color:var(--white)}
+.btn-ghost{background:transparent;color:var(--gray-6);border:1.5px solid var(--gray-2)}
+.btn-ghost:hover{border-color:var(--black);color:var(--black)}
+.btn-sm{padding:7px 16px;font-size:13px}
+.btn-full{width:100%}
+
+/* ── Badge ── */
+.badge{display:inline-block;padding:4px 10px;border-radius:100px;font-size:11px;font-weight:700;letter-spacing:.05em;white-space:nowrap}
+.badge-warn{background:#fff3cd;color:#856404}
+.badge-info{background:#d1ecf1;color:#0c5460}
+.badge-gray{background:#d6d8d9;color:#1b1e21}
+.badge-blue{background:#cce5ff;color:#004085}
+.badge-success{background:#d4edda;color:#155724}
+.badge-error{background:#f8d7da;color:#721c24}
+
+/* ── Login ── */
+.login-page{min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--black);padding:24px}
+.login-card{background:var(--white);border-radius:4px;padding:48px 40px;width:100%;max-width:420px;box-shadow:var(--shadow-lg)}
+.login-logo{font-family:'Playfair Display',serif;font-size:32px;font-weight:900;color:var(--gold);text-align:center;margin-bottom:6px}
+.login-title{font-size:20px;font-weight:700;text-align:center;margin-bottom:4px}
+.login-sub{text-align:center;color:var(--gray-6);font-size:13px;margin-bottom:24px}
+
+/* ── Denied ── */
+.denied{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;background:var(--black);color:var(--white)}
+.denied h2{font-family:'Playfair Display',serif;font-size:32px}
+.denied p{color:#aaa}
+
+/* ── Toast ── */
+.toast{position:fixed;top:20px;right:50%;transform:translateX(50%) translateY(-20px);background:var(--black);color:var(--white);padding:12px 24px;border-radius:4px;font-size:14px;font-weight:600;z-index:9999;opacity:0;transition:all .3s;white-space:nowrap}
+.toast.show{opacity:1;transform:translateX(50%) translateY(0)}
+.toast.error{background:var(--err)}
+.toast.success{background:#155724}
+
+/* ── Loading ── */
+.loading-screen{display:flex;align-items:center;justify-content:center;height:300px}
+.spinner{width:40px;height:40px;border:2px solid var(--gray-2);border-top-color:var(--gold);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Empty ── */
+.empty-state{text-align:center;padding:60px 24px;color:var(--gray-6)}
+
+/* ── Hamburger ── */
+.hamburger{display:none;background:none;border:none;font-size:22px;cursor:pointer;padding:4px}
+
+/* ── Responsive ── */
+@media(max-width:900px){
+  .stats-grid{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:768px){
+  .admin-layout{grid-template-columns:1fr}
+  .sidebar{position:fixed;right:-260px;top:0;bottom:0;z-index:200;width:240px;transition:right .3s;height:100vh}
+  .sidebar.open{right:0;box-shadow:var(--shadow-lg)}
+  .hamburger{display:flex}
+  .form-grid-2{grid-template-columns:1fr}
+  .form-full{grid-column:1}
+  .stats-grid{grid-template-columns:1fr 1fr}
+  .admin-content{padding:16px}
+}
+@media(max-width:480px){
+  .stats-grid{grid-template-columns:1fr}
+  .login-card{padding:32px 20px}
+}
+</style>
+
+<div id="root">
+  <div class="loading-screen"><div class="spinner"></div></div>
+</div>
+</body>
+</html>

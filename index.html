@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LUXE | متجر الأزياء</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;900&family=Cairo:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+<!-- Firebase -->
+<script type="module">
+// ══════════════════════════════════════════════════════════════
+//  ⚙️  CONFIG — ضع بياناتك هنا
+// ══════════════════════════════════════════════════════════════
+const FIREBASE_CONFIG = {
+  apiKey:            "AIzaSyBzP4xY1pRIE7ZMh6YG-bavyDzw-45Fw8E",
+  authDomain:        "seif-store-5c90f.firebaseapp.com",
+  projectId:         "seif-store-5c90f",
+  storageBucket:     "seif-store-5c90f.firebasestorage.app",
+  messagingSenderId: "465213204654",
+  appId:             "1:465213204654:web:6d2c89b974ff58a5a3253f",
+};
+const API_URL = "https://YOUR_RAILWAY_URL"; // ← غير ده بعد Railway
+
+// ══════════════════════════════════════════════════════════════
+//  Firebase SDK
+// ══════════════════════════════════════════════════════════════
+import { initializeApp }                              from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+const firebaseApp = initializeApp(FIREBASE_CONFIG);
+const auth        = getAuth(firebaseApp);
+
+// ══════════════════════════════════════════════════════════════
+//  API Helper
+// ══════════════════════════════════════════════════════════════
+async function api(path, method = "GET", body = null) {
+  const headers = { "Content-Type": "application/json" };
+  const user = auth.currentUser;
+  if (user) headers["Authorization"] = "Bearer " + await user.getIdToken();
+  const opts = { method, headers };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API_URL + path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  CART (localStorage)
+// ══════════════════════════════════════════════════════════════
+const Cart = {
+  get() { try { return JSON.parse(localStorage.getItem("cart") || "[]"); } catch { return []; } },
+  save(items) { localStorage.setItem("cart", JSON.stringify(items)); Cart.updateBadge(); },
+  add(item) {
+    const items = Cart.get();
+    const key = `${item.id}-${item.size}-${item.color}`;
+    const ex  = items.find(i => i.cartKey === key);
+    if (ex) ex.quantity += item.quantity;
+    else items.push({ ...item, cartKey: key });
+    Cart.save(items);
+    toast("✅ أضيف للسلة!");
+  },
+  remove(cartKey) { Cart.save(Cart.get().filter(i => i.cartKey !== cartKey)); },
+  setQty(cartKey, qty) {
+    if (qty <= 0) { Cart.remove(cartKey); return; }
+    Cart.save(Cart.get().map(i => i.cartKey === cartKey ? { ...i, quantity: qty } : i));
+  },
+  clear() { Cart.save([]); },
+  total() { return Cart.get().reduce((s, i) => s + i.price * i.quantity, 0); },
+  count() { return Cart.get().reduce((s, i) => s + i.quantity, 0); },
+  updateBadge() {
+    const b = document.getElementById("cart-badge");
+    if (b) { const c = Cart.count(); b.textContent = c; b.style.display = c ? "flex" : "none"; }
+  },
+};
+
+// ══════════════════════════════════════════════════════════════
+//  TOAST
+// ══════════════════════════════════════════════════════════════
+function toast(msg, type = "success") {
+  const t = document.createElement("div");
+  t.className = "toast " + type;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("show"), 10);
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 3000);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  ROUTER (hash-based)
+// ══════════════════════════════════════════════════════════════
+const routes = {};
+function route(hash, fn) { routes[hash] = fn; }
+function navigate(hash) { window.location.hash = hash; }
+function getHash() { return window.location.hash.replace("#", "") || "/"; }
+
+async function render() {
+  const hash = getHash();
+  const app  = document.getElementById("app");
+  app.innerHTML = '<div class="loading-screen"><div class="spinner"></div></div>';
+  const key = Object.keys(routes).find(k => {
+    if (k.includes(":")) {
+      const rx = new RegExp("^" + k.replace(/:[^/]+/g, "([^/]+)") + "$");
+      return rx.test(hash);
+    }
+    return k === hash;
+  });
+  const params = {};
+  if (key && key.includes(":")) {
+    const rx = new RegExp("^" + key.replace(/:[^/]+/g, "([^/]+)") + "$");
+    const names = [...key.matchAll(/:([^/]+)/g)].map(m => m[1]);
+    const vals  = hash.match(rx)?.slice(1) || [];
+    names.forEach((n, i) => (params[n] = vals[i]));
+  }
+  if (key) await routes[key](app, params);
+  else     await routes["/"]?.(app, {});
+  Cart.updateBadge();
+  renderNav();
+}
+
+window.addEventListener("hashchange", render);
+
+// ══════════════════════════════════════════════════════════════
+//  NAV
+// ══════════════════════════════════════════════════════════════
+function renderNav() {
+  const nav  = document.getElementById("nav");
+  const user = auth.currentUser;
+  nav.innerHTML = `
+    <div class="nav-inner">
+      <a href="#/" class="nav-logo">LUXE <span>أزياء</span></a>
+      <div class="nav-links" id="nav-links">
+        <a href="#/">الرئيسية</a>
+        <a href="#/shop">المتجر</a>
+        <a href="#/shop?cat=men">رجالي</a>
+        <a href="#/shop?cat=women">حريمي</a>
+        <a href="#/shop?cat=kids">أطفال</a>
+      </div>
+      <div class="nav-actions">
+        <a href="#/cart" class="icon-btn" style="position:relative">
+          🛍️
+          <span id="cart-badge" class="cart-badge" style="display:none">0</span>
+        </a>
+        ${user
+          ? `<div class="user-wrap">
+               <button class="icon-btn" onclick="document.getElementById('udrop').classList.toggle('open')">👤</button>
+               <div class="user-drop" id="udrop">
+                 <div class="udrop-email">${user.email}</div>
+                 <a href="#/profile" onclick="document.getElementById('udrop').classList.remove('open')">👤 ملفي</a>
+                 <a href="#/orders"  onclick="document.getElementById('udrop').classList.remove('open')">📦 طلباتي</a>
+                 <button onclick="doLogout()">🚪 خروج</button>
+               </div>
+             </div>`
+          : `<a href="#/login" class="btn btn-primary btn-sm">دخول</a>`
+        }
+        <button class="hamburger" onclick="document.getElementById('nav-links').classList.toggle('open')">☰</button>
+      </div>
+    </div>`;
+  Cart.updateBadge();
+}
+
+window.doLogout = async () => { await signOut(auth); toast("تم تسجيل الخروج"); navigate("/"); };
+
+// ══════════════════════════════════════════════════════════════
+//  STATUS helper
+// ══════════════════════════════════════════════════════════════
+const STATUS = { pending:"قيد الانتظار", confirmed:"تم التأكيد", processing:"قيد التجهيز", shipped:"في الشحن", delivered:"تم التسليم", cancelled:"ملغي" };
+const STATUS_CLASS = { pending:"warn", confirmed:"info", processing:"gray", shipped:"blue", delivered:"success", cancelled:"error" };
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: HOME
+// ══════════════════════════════════════════════════════════════
+route("/", async (el) => {
+  let featured = [];
+  try { const d = await api("/api/products?limit=8"); featured = d.products; } catch {}
+  el.innerHTML = `
+    <section class="hero">
+      <div class="hero-content">
+        <p class="hero-tag">مجموعة صيف ٢٠٢٦</p>
+        <h1 class="hero-title">الأناقة<br><span class="gold">تبدأ هنا</span></h1>
+        <p class="hero-desc">أحدث صيحات الموضة العالمية بأسعار مصرية</p>
+        <div class="hero-btns">
+          <a href="#/shop" class="btn btn-gold">تسوق الآن ←</a>
+          <a href="#/shop?cat=new" class="btn btn-outline-white">الوصول الجديد</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <h2 class="sec-title">تسوق حسب الفئة</h2>
+        <div class="cats-grid">
+          <a href="#/shop?cat=men"   class="cat-card">👔<span>رجالي</span></a>
+          <a href="#/shop?cat=women" class="cat-card">👗<span>حريمي</span></a>
+          <a href="#/shop?cat=kids"  class="cat-card">🧒<span>أطفال</span></a>
+          <a href="#/shop?cat=sport" class="cat-card">👟<span>رياضي</span></a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section bg-cream">
+      <div class="container">
+        <div class="sec-header">
+          <div><h2 class="sec-title">أبرز المنتجات</h2><p class="sec-sub">اختيارات مميزة</p></div>
+          <a href="#/shop" class="btn btn-outline btn-sm">عرض الكل</a>
+        </div>
+        <div class="products-grid">
+          ${featured.length ? featured.map(productCard).join("") : '<p style="color:var(--gray-6);padding:40px 0">لا توجد منتجات بعد</p>'}
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="features-grid">
+          ${[["🚚","شحن سريع","توصيل ٢-٣ أيام"],["🔒","دفع آمن","معاملات مؤمّنة ١٠٠٪"],["🔄","إرجاع مجاني","خلال ١٤ يوم"],["⭐","جودة مضمونة","خامات عالية"]].map(([ic,t,d])=>`
+          <div class="feature">
+            <div class="feat-icon">${ic}</div>
+            <h3>${t}</h3><p>${d}</p>
+          </div>`).join("")}
+        </div>
+      </div>
+    </section>`;
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: SHOP
+// ══════════════════════════════════════════════════════════════
+route("/shop", async (el) => {
+  const params = new URLSearchParams(window.location.hash.split("?")[1] || "");
+  const cat = params.get("cat") || "";
+  let products = [];
+  try {
+    let url = "/api/products?limit=24";
+    if (cat) url += "&category=" + cat;
+    const d = await api(url);
+    products = d.products;
+  } catch {}
+
+  const CATS = [["","الكل"],["men","رجالي"],["women","حريمي"],["kids","أطفال"],["sport","رياضي"]];
+
+  el.innerHTML = `
+    <div class="page-hero"><div class="container"><h1 class="sec-title white">المتجر</h1><p class="sec-sub" style="color:#999">اكتشف مجموعتنا الكاملة</p></div></div>
+    <div class="container" style="padding:40px 24px">
+      <div class="shop-layout">
+        <aside class="shop-sidebar">
+          <h3 class="filter-title">الفئة</h3>
+          ${CATS.map(([v,l])=>`<button class="filter-btn${cat===v?" active":""}" onclick="window.location.hash='/shop${v?"?cat="+v:""}'">  ${l}</button>`).join("")}
+        </aside>
+        <div>
+          <p class="shop-count">${products.length} منتج</p>
+          <div class="products-grid">
+            ${products.length ? products.map(productCard).join("") : `<div class="empty-state"><div style="font-size:64px">🛍️</div><h3>لا توجد منتجات</h3><a href="#/shop" class="btn btn-outline">عرض الكل</a></div>`}
+          </div>
+        </div>
+      </div>
+    </div>`;
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: PRODUCT DETAIL
+// ══════════════════════════════════════════════════════════════
+route("/product/:id", async (el, { id }) => {
+  let p;
+  try { p = await api("/api/products/" + id); } catch { el.innerHTML = `<div class="empty-state"><h3>المنتج غير موجود</h3><a href="#/shop" class="btn btn-primary">للمتجر</a></div>`; return; }
+
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px">
+      <div class="breadcrumb"><a href="#/">الرئيسية</a> / <a href="#/shop">المتجر</a> / ${p.name}</div>
+      <div class="prod-detail">
+        <div class="prod-gallery">
+          <div class="gallery-main">
+            ${p.images?.[0] ? `<img id="main-img" src="${p.images[0]}" alt="${p.name}"/>` : `<div class="gallery-ph">🛍️</div>`}
+          </div>
+          ${p.images?.length > 1 ? `<div class="gallery-thumbs">${p.images.map((img,i)=>`<button class="gallery-thumb${i===0?" active":""}" onclick="document.getElementById('main-img').src='${img}';this.parentNode.querySelectorAll('.gallery-thumb').forEach(b=>b.classList.remove('active'));this.classList.add('active')"><img src="${img}"/></button>`).join("")}</div>` : ""}
+        </div>
+        <div class="prod-info">
+          <p class="prod-cat">${p.category}</p>
+          <h1 class="prod-name">${p.name}</h1>
+          <p class="prod-price">${p.price.toLocaleString("ar-EG")} ج.م</p>
+          ${p.description ? `<p class="prod-desc">${p.description}</p>` : ""}
+          <hr class="divider"/>
+          ${p.sizes?.length ? `
+            <div class="opt-group">
+              <p class="opt-label">المقاس: <strong id="sel-size">${p.sizes[0]}</strong></p>
+              <div class="opt-chips">${p.sizes.map(s=>`<button class="size-chip${s===p.sizes[0]?" active":""}" onclick="selectOpt(this,'sel-size')">${s}</button>`).join("")}</div>
+            </div>` : ""}
+          ${p.colors?.length ? `
+            <div class="opt-group">
+              <p class="opt-label">اللون: <strong id="sel-color">${p.colors[0]}</strong></p>
+              <div class="opt-chips">${p.colors.map(c=>`<button class="color-chip${c===p.colors[0]?" active":""}" onclick="selectOpt(this,'sel-color')">${c}</button>`).join("")}</div>
+            </div>` : ""}
+          <div class="opt-group">
+            <p class="opt-label">الكمية</p>
+            <div class="qty-ctrl">
+              <button onclick="changeQty(-1)">−</button>
+              <span id="qty">1</span>
+              <button onclick="changeQty(1)">+</button>
+            </div>
+          </div>
+          <div class="prod-actions">
+            ${p.stock===0
+              ? `<button class="btn btn-primary btn-full" disabled>نفد المخزون</button>`
+              : `<button class="btn btn-primary btn-full" onclick="addToCart('${p.id}','${p.name}',${p.price},'${p.images?.[0]||""}')">🛍️ أضف للسلة</button>`}
+            <a href="#/cart" class="btn btn-outline btn-full">عرض السلة</a>
+          </div>
+          <div class="prod-meta">
+            ${p.stock>0?`<span>✅ متاح (${p.stock} قطعة)</span>`:""}
+            <span>🚚 شحن ٢-٣ أيام</span>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  window.selectOpt = (btn, labelId) => {
+    btn.parentNode.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(labelId).textContent = btn.textContent.trim();
+  };
+  window.changeQty = (d) => {
+    const el = document.getElementById("qty");
+    el.textContent = Math.max(1, parseInt(el.textContent) + d);
+  };
+  window.addToCart = (id, name, price, image) => {
+    Cart.add({ id, name, price, image, quantity: parseInt(document.getElementById("qty").textContent), size: document.getElementById("sel-size")?.textContent || null, color: document.getElementById("sel-color")?.textContent || null });
+  };
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: CART
+// ══════════════════════════════════════════════════════════════
+route("/cart", async (el) => {
+  const items = Cart.get();
+  if (!items.length) {
+    el.innerHTML = `<div class="empty-state" style="min-height:60vh"><div style="font-size:64px">🛒</div><h3>السلة فارغة</h3><a href="#/shop" class="btn btn-primary">ابدأ التسوق</a></div>`;
+    return;
+  }
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px">
+      <h1 class="sec-title" style="margin-bottom:28px">سلة التسوق</h1>
+      <div class="cart-layout">
+        <div id="cart-items">${renderCartItems(items)}</div>
+        <div class="card cart-summary">
+          <h3 class="sum-title">ملخص الطلب</h3>
+          <div class="sum-row"><span>المجموع</span><span id="cart-total">${Cart.total().toLocaleString("ar-EG")} ج.م</span></div>
+          <div class="sum-row"><span>الشحن</span><span style="color:var(--gold);font-weight:700">مجاني</span></div>
+          <hr class="divider"/>
+          <div class="sum-row sum-total"><span>الإجمالي</span><span>${Cart.total().toLocaleString("ar-EG")} ج.م</span></div>
+          <a href="#/checkout" class="btn btn-primary btn-full" style="margin-top:20px">إتمام الطلب ←</a>
+          <a href="#/shop" class="btn btn-ghost btn-full" style="margin-top:8px">متابعة التسوق</a>
+        </div>
+      </div>
+    </div>`;
+
+  window.removeCartItem = (key) => { Cart.remove(key); render(); };
+  window.changeCartQty  = (key, qty) => { Cart.setQty(key, qty); const ci = document.getElementById("cart-items"); if (ci) ci.innerHTML = renderCartItems(Cart.get()); const ct = document.getElementById("cart-total"); if (ct) ct.textContent = Cart.total().toLocaleString("ar-EG") + " ج.م"; };
+});
+
+function renderCartItems(items) {
+  return items.map(i => `
+    <div class="cart-item">
+      <div class="ci-img">${i.image ? `<img src="${i.image}" alt="${i.name}"/>` : "🛍️"}</div>
+      <div class="ci-info">
+        <h3>${i.name}</h3>
+        <div class="ci-meta">${i.size?"مقاس: "+i.size:""}${i.color?" • لون: "+i.color:""}</div>
+        <p class="ci-price">${i.price.toLocaleString("ar-EG")} ج.م</p>
+      </div>
+      <div class="ci-ctrl">
+        <div class="qty-ctrl">
+          <button onclick="changeCartQty('${i.cartKey}',${i.quantity-1})">−</button>
+          <span>${i.quantity}</span>
+          <button onclick="changeCartQty('${i.cartKey}',${i.quantity+1})">+</button>
+        </div>
+        <p class="ci-sub">${(i.price*i.quantity).toLocaleString("ar-EG")} ج.م</p>
+        <button class="ci-del" onclick="removeCartItem('${i.cartKey}')">🗑️</button>
+      </div>
+    </div>`).join("");
+}
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: CHECKOUT
+// ══════════════════════════════════════════════════════════════
+route("/checkout", async (el) => {
+  if (!auth.currentUser) { navigate("/login"); return; }
+
+  const GOVS = ["القاهرة","الجيزة","الإسكندرية","الدقهلية","البحيرة","الفيوم","الغربية","الإسماعيلية","المنوفية","المنيا","القليوبية","السويس","أسوان","أسيوط","بني سويف","بورسعيد","دمياط","الشرقية","كفر الشيخ","الأقصر","قنا","سوهاج","البحر الأحمر"];
+
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px">
+      <h1 class="sec-title" style="margin-bottom:28px">إتمام الطلب</h1>
+      <div class="checkout-layout">
+        <div>
+          <div class="card" style="margin-bottom:16px">
+            <h3 class="card-title">بيانات الشحن</h3>
+            <div class="form-grid">
+              <div class="form-group"><label class="form-label">الاسم الكامل *</label><input class="form-input" id="f-name" placeholder="محمد أحمد"/></div>
+              <div class="form-group"><label class="form-label">رقم الهاتف *</label><input class="form-input" id="f-phone" type="tel" placeholder="01000000000"/></div>
+              <div class="form-group form-full"><label class="form-label">العنوان *</label><input class="form-input" id="f-street" placeholder="شارع، رقم المبنى، الشقة"/></div>
+              <div class="form-group"><label class="form-label">المحافظة *</label><select class="form-select" id="f-gov"><option value="">اختر</option>${GOVS.map(g=>`<option>${g}</option>`).join("")}</select></div>
+              <div class="form-group"><label class="form-label">المدينة / الحي *</label><input class="form-input" id="f-city" placeholder="مدينة نصر"/></div>
+            </div>
+          </div>
+          <div class="card" style="margin-bottom:16px">
+            <h3 class="card-title">طريقة الدفع</h3>
+            <label class="pay-opt active" id="pay-cod"><input type="radio" name="pay" value="cash_on_delivery" checked onchange="selectPay(this)"/> 💵 الدفع عند الاستلام</label>
+            <label class="pay-opt" id="pay-inst"><input type="radio" name="pay" value="instapay" onchange="selectPay(this)"/> 📱 إنستاباي</label>
+            <label class="pay-opt" id="pay-vf"><input type="radio" name="pay" value="vodafone_cash" onchange="selectPay(this)"/> 💳 فودافون كاش</label>
+          </div>
+          <div class="card">
+            <h3 class="card-title">ملاحظات</h3>
+            <textarea class="form-textarea" id="f-notes" placeholder="أي تعليمات للطلب..."></textarea>
+          </div>
+        </div>
+
+        <div class="card checkout-sum">
+          <h3 class="card-title">ملخص الطلب</h3>
+          <div id="co-items">${Cart.get().map(i=>`
+            <div class="co-item">
+              <div class="co-img">${i.image?`<img src="${i.image}"/>`:"🛍️"}</div>
+              <div style="flex:1"><p style="font-weight:600;font-size:14px">${i.name}</p>${i.size?`<small>مقاس: ${i.size}</small>`:""}<small> × ${i.quantity}</small></div>
+              <p style="font-weight:700;font-size:13px">${(i.price*i.quantity).toLocaleString("ar-EG")} ج.م</p>
+            </div>`).join("")}</div>
+          <hr class="divider"/>
+          <div class="sum-row"><span>المجموع</span><span>${Cart.total().toLocaleString("ar-EG")} ج.م</span></div>
+          <div class="sum-row"><span>الشحن</span><span style="color:var(--gold);font-weight:700">مجاني</span></div>
+          <hr class="divider"/>
+          <div class="sum-row sum-total"><span>الإجمالي</span><span>${Cart.total().toLocaleString("ar-EG")} ج.م</span></div>
+          <button class="btn btn-primary btn-full" style="margin-top:20px" onclick="submitOrder()">تأكيد الطلب</button>
+        </div>
+      </div>
+    </div>`;
+
+  window.selectPay = (inp) => { document.querySelectorAll(".pay-opt").forEach(l=>l.classList.remove("active")); inp.parentElement.classList.add("active"); };
+
+  window.submitOrder = async () => {
+    const name=document.getElementById("f-name").value.trim();
+    const phone=document.getElementById("f-phone").value.trim();
+    const street=document.getElementById("f-street").value.trim();
+    const gov=document.getElementById("f-gov").value;
+    const city=document.getElementById("f-city").value.trim();
+    if (!name||!phone||!street||!gov||!city) { toast("❗ أكمل بيانات الشحن","error"); return; }
+    if (!Cart.get().length) { toast("❗ السلة فارغة","error"); return; }
+    const btn=document.querySelector(".checkout-sum .btn");
+    btn.disabled=true; btn.textContent="جاري التأكيد...";
+    try {
+      const order = await api("/api/orders","POST",{
+        items: Cart.get().map(i=>({ productId:i.id, quantity:i.quantity, size:i.size, color:i.color })),
+        shippingAddress:{ fullName:name, phone, street, city, governorate:gov },
+        paymentMethod: document.querySelector("input[name=pay]:checked").value,
+        notes: document.getElementById("f-notes").value,
+      });
+      Cart.clear();
+      el.innerHTML=`<div class="empty-state" style="min-height:70vh">
+        <div style="font-size:80px">🎉</div>
+        <h2 class="sec-title">تم تأكيد طلبك!</h2>
+        <p style="color:var(--gray-6)">سنتواصل معك قريباً لتأكيد الشحن</p>
+        <div style="display:flex;gap:12px;margin-top:8px">
+          <a href="#/orders/${order.id}" class="btn btn-primary">عرض الطلب</a>
+          <a href="#/shop" class="btn btn-outline">متابعة التسوق</a>
+        </div>
+      </div>`;
+    } catch(e) { toast("❗ "+e.message,"error"); btn.disabled=false; btn.textContent="تأكيد الطلب"; }
+  };
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: LOGIN
+// ══════════════════════════════════════════════════════════════
+route("/login", async (el) => {
+  el.innerHTML = `
+    <div class="auth-page">
+      <div class="auth-card">
+        <div class="auth-logo">LUXE</div>
+        <h2 class="auth-title">تسجيل الدخول</h2>
+        <div class="form-group"><label class="form-label">البريد الإلكتروني</label><input class="form-input" id="l-email" type="email" placeholder="email@example.com"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">كلمة المرور</label><input class="form-input" id="l-pass" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter')doLogin()"/></div>
+        <button class="btn btn-primary btn-full" style="margin-top:20px" onclick="doLogin()">دخول</button>
+        <div class="auth-divider"><span>أو</span></div>
+        <button class="btn btn-outline btn-full" onclick="doGoogle()">
+          <img src="https://www.google.com/favicon.ico" width="16"/> الدخول عبر جوجل
+        </button>
+        <p class="auth-footer">مش عندك حساب؟ <a href="#/register">إنشاء حساب</a></p>
+      </div>
+    </div>`;
+
+  window.doLogin = async () => {
+    const e=document.getElementById("l-email").value, p=document.getElementById("l-pass").value;
+    if(!e||!p){toast("❗ أدخل البريد وكلمة المرور","error");return;}
+    try { await signInWithEmailAndPassword(auth,e,p); toast("مرحباً بعودتك!"); navigate("/"); }
+    catch { toast("❗ بيانات غير صحيحة","error"); }
+  };
+  window.doGoogle = async () => {
+    try { const c=await signInWithPopup(auth,new GoogleAuthProvider()); await api("/api/users/register","POST",{displayName:c.user.displayName}).catch(()=>{}); toast("تم الدخول"); navigate("/"); }
+    catch(e) { toast("❗ فشل الدخول بجوجل","error"); }
+  };
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: REGISTER
+// ══════════════════════════════════════════════════════════════
+route("/register", async (el) => {
+  el.innerHTML = `
+    <div class="auth-page">
+      <div class="auth-card">
+        <div class="auth-logo">LUXE</div>
+        <h2 class="auth-title">إنشاء حساب</h2>
+        <div class="form-group"><label class="form-label">الاسم *</label><input class="form-input" id="r-name" placeholder="محمد أحمد"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">البريد *</label><input class="form-input" id="r-email" type="email" placeholder="email@example.com"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">الهاتف</label><input class="form-input" id="r-phone" type="tel" placeholder="01000000000"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">كلمة المرور *</label><input class="form-input" id="r-pass" type="password" placeholder="6 أحرف على الأقل"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">تأكيد كلمة المرور *</label><input class="form-input" id="r-conf" type="password" placeholder="••••••••"/></div>
+        <button class="btn btn-primary btn-full" style="margin-top:20px" onclick="doRegister()">إنشاء حساب</button>
+        <p class="auth-footer">عندك حساب؟ <a href="#/login">سجل دخولك</a></p>
+      </div>
+    </div>`;
+
+  window.doRegister = async () => {
+    const n=document.getElementById("r-name").value.trim(), e=document.getElementById("r-email").value, ph=document.getElementById("r-phone").value, p=document.getElementById("r-pass").value, c=document.getElementById("r-conf").value;
+    if(!n||!e||!p){toast("❗ أكمل الحقول المطلوبة","error");return;}
+    if(p!==c){toast("❗ كلمتا المرور غير متطابقتين","error");return;}
+    if(p.length<6){toast("❗ كلمة المرور قصيرة","error");return;}
+    try {
+      await createUserWithEmailAndPassword(auth,e,p);
+      await api("/api/users/register","POST",{displayName:n,phone:ph});
+      toast("تم إنشاء الحساب!"); navigate("/");
+    } catch(err) {
+      toast("❗ "+(err.code==="auth/email-already-in-use"?"البريد مستخدم بالفعل":err.message),"error");
+    }
+  };
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: PROFILE
+// ══════════════════════════════════════════════════════════════
+route("/profile", async (el) => {
+  if (!auth.currentUser) { navigate("/login"); return; }
+  let profile = {};
+  try { profile = await api("/api/users/me"); } catch {}
+
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px;max-width:600px">
+      <h1 class="sec-title" style="margin-bottom:28px">الملف الشخصي</h1>
+      <div class="card">
+        <div class="form-group"><label class="form-label">الاسم الكامل</label><input class="form-input" id="p-name" value="${profile.displayName||""}"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">البريد الإلكتروني</label><input class="form-input" value="${auth.currentUser.email}" disabled style="background:var(--gray-1);color:var(--gray-6)"/></div>
+        <div class="form-group" style="margin-top:12px"><label class="form-label">رقم الهاتف</label><input class="form-input" id="p-phone" value="${profile.phone||""}" type="tel"/></div>
+        <button class="btn btn-primary" style="margin-top:20px" onclick="saveProfile()">💾 حفظ التعديلات</button>
+      </div>
+    </div>`;
+
+  window.saveProfile = async () => {
+    try {
+      await api("/api/users/me","PUT",{ displayName: document.getElementById("p-name").value, phone: document.getElementById("p-phone").value });
+      toast("تم الحفظ ✅");
+    } catch { toast("❗ فشل الحفظ","error"); }
+  };
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: ORDERS LIST
+// ══════════════════════════════════════════════════════════════
+route("/orders", async (el) => {
+  if (!auth.currentUser) { navigate("/login"); return; }
+  let orders = [];
+  try { orders = await api("/api/orders/my-orders"); } catch {}
+
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px">
+      <h1 class="sec-title" style="margin-bottom:28px">طلباتي</h1>
+      ${!orders.length
+        ? `<div class="empty-state"><div style="font-size:64px">📦</div><h3>لا توجد طلبات</h3><a href="#/shop" class="btn btn-primary">تسوق الآن</a></div>`
+        : `<div class="orders-list">${orders.map(o=>`
+            <a href="#/orders/${o.id}" class="order-card">
+              <div class="oc-icon">📦</div>
+              <div class="oc-info"><div class="oc-num">${o.orderNumber}</div><div class="oc-count">${o.items?.length} منتج</div></div>
+              <div class="oc-meta"><span class="badge badge-${STATUS_CLASS[o.status]||"gray"}">${STATUS[o.status]||o.status}</span><span class="oc-total">${o.total?.toLocaleString("ar-EG")} ج.م</span></div>
+              <span>‹</span>
+            </a>`).join("")}</div>`}
+    </div>`;
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PAGE: ORDER DETAIL
+// ══════════════════════════════════════════════════════════════
+route("/orders/:id", async (el, { id }) => {
+  if (!auth.currentUser) { navigate("/login"); return; }
+  let o;
+  try { o = await api("/api/orders/" + id); }
+  catch { el.innerHTML=`<div class="empty-state"><h3>الطلب غير موجود</h3><a href="#/orders" class="btn btn-primary">طلباتي</a></div>`; return; }
+
+  const STEPS = ["pending","confirmed","processing","shipped","delivered"];
+  const si = STEPS.indexOf(o.status);
+
+  el.innerHTML = `
+    <div class="container" style="padding:40px 24px;max-width:760px">
+      <div class="od-header">
+        <div><p style="color:var(--gray-6);margin-bottom:4px">رقم الطلب</p><h1 class="sec-title">${o.orderNumber}</h1></div>
+        <span class="badge badge-${STATUS_CLASS[o.status]||"gray"}" style="font-size:14px;padding:8px 16px">${STATUS[o.status]}</span>
+      </div>
+
+      ${o.status!=="cancelled" ? `
+        <div class="card progress-card">
+          <div class="progress-steps">
+            ${STEPS.map((s,i)=>`
+              <div class="progress-step ${i<=si?"done":""} ${i===si?"current":""}">
+                <div class="prog-dot">${i<si?"✓":i+1}</div>
+                <p>${STATUS[s]}</p>
+              </div>`).join("")}
+          </div>
+        </div>` : ""}
+
+      <div class="card" style="margin-top:16px">
+        <h3 class="card-title">المنتجات</h3>
+        ${o.items?.map(item=>`
+          <div class="od-item">
+            <div class="od-img">${item.image?`<img src="${item.image}"/>`:"🛍️"}</div>
+            <div style="flex:1"><p style="font-weight:600">${item.name}</p><small style="color:var(--gray-6)">${item.size?"مقاس: "+item.size:""} ${item.color?"• "+item.color:""}</small><p style="font-size:13px">× ${item.quantity} × ${item.price?.toLocaleString("ar-EG")} ج.م</p></div>
+            <p style="font-weight:700">${item.subtotal?.toLocaleString("ar-EG")} ج.م</p>
+          </div>`).join("")}
+        <hr class="divider"/>
+        <div class="sum-row sum-total"><span>الإجمالي</span><span>${o.total?.toLocaleString("ar-EG")} ج.م</span></div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <h3 class="card-title">عنوان الشحن</h3>
+        <p><strong>${o.shippingAddress?.fullName}</strong></p>
+        <p>${o.shippingAddress?.street}</p>
+        <p>${o.shippingAddress?.city}، ${o.shippingAddress?.governorate}</p>
+        <p>📞 ${o.shippingAddress?.phone}</p>
+      </div>
+
+      <a href="#/orders" class="btn btn-outline" style="margin-top:20px">← الطلبات</a>
+    </div>`;
+});
+
+// ══════════════════════════════════════════════════════════════
+//  PRODUCT CARD (shared helper)
+// ══════════════════════════════════════════════════════════════
+function productCard(p) {
+  return `
+    <a href="#/product/${p.id}" class="prod-card">
+      <div class="pc-img">
+        ${p.images?.[0] ? `<img src="${p.images[0]}" alt="${p.name}" loading="lazy"/>` : `<div class="pc-ph">🛍️</div>`}
+        ${p.stock===0?`<span class="sold-out">نفد</span>`:""}
+        <button class="pc-add" onclick="event.preventDefault();Cart.add({id:'${p.id}',name:'${p.name.replace(/'/g,"\\'")}',price:${p.price},image:'${p.images?.[0]||""}',quantity:1,size:null,color:null})">أضف للسلة</button>
+      </div>
+      <div class="pc-info">
+        <p class="pc-cat">${p.category}</p>
+        <h3 class="pc-name">${p.name}</h3>
+        <p class="pc-price">${p.price.toLocaleString("ar-EG")} ج.م</p>
+      </div>
+    </a>`;
+}
+
+// ══════════════════════════════════════════════════════════════
+//  BOOT
+// ══════════════════════════════════════════════════════════════
+onAuthStateChanged(auth, () => { renderNav(); });
+render();
+</script>
+
+<style>
+/* ─── Reset & Base ─── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:'Cairo',sans-serif;background:#fafaf8;color:#0a0a0a;direction:rtl;min-height:100vh;-webkit-font-smoothing:antialiased}
+a{text-decoration:none;color:inherit}
+
+/* ─── Variables ─── */
+:root{
+  --black:#0a0a0a;--white:#fafaf8;--gold:#c9a84c;--gold-l:#e8c97a;
+  --cream:#f5f0e8;--gray-1:#f0ede8;--gray-2:#e0dbd0;--gray-4:#9e9890;
+  --gray-6:#5c5650;--gray-8:#2a2620;
+  --err:#c0392b;--suc:#27ae60;--radius:2px;
+  --shadow:0 4px 24px rgba(10,10,10,.08);--shadow-lg:0 12px 48px rgba(10,10,10,.16);
+}
+
+/* ─── Nav ─── */
+nav{position:sticky;top:0;z-index:100;background:var(--white);border-bottom:1px solid var(--gray-2);height:68px}
+.nav-inner{max-width:1200px;margin:0 auto;padding:0 24px;display:flex;align-items:center;height:100%;gap:32px}
+.nav-logo{font-family:'Playfair Display',serif;font-size:22px;font-weight:900;letter-spacing:.1em}
+.nav-logo span{color:var(--gold);font-size:10px;letter-spacing:.2em;margin-right:4px}
+.nav-links{display:flex;gap:24px;margin-right:auto}
+.nav-links a{font-size:14px;font-weight:600;color:var(--gray-6);transition:color .2s}
+.nav-links a:hover{color:var(--black)}
+.nav-actions{display:flex;align-items:center;gap:12px}
+.icon-btn{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:50%;border:none;background:transparent;cursor:pointer;font-size:20px;transition:background .2s}
+.icon-btn:hover{background:var(--gray-1)}
+.cart-badge{position:absolute;top:2px;left:2px;background:var(--gold);color:var(--black);width:18px;height:18px;border-radius:50%;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.user-wrap{position:relative}
+.user-drop{position:absolute;top:calc(100%+8px);left:0;background:var(--white);border:1px solid var(--gray-2);border-radius:4px;box-shadow:var(--shadow-lg);min-width:200px;overflow:hidden;display:none}
+.user-drop.open{display:block}
+.udrop-email{padding:12px 16px;font-size:12px;color:var(--gray-6);border-bottom:1px solid var(--gray-2);background:var(--gray-1)}
+.user-drop a,.user-drop button{display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;font-family:'Cairo',sans-serif;font-size:14px;font-weight:600;color:var(--black);background:none;border:none;cursor:pointer;transition:background .15s}
+.user-drop a:hover,.user-drop button:hover{background:var(--gray-1)}
+.hamburger{display:none;background:none;border:none;cursor:pointer;font-size:22px;color:var(--black)}
+
+/* ─── Buttons ─── */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 28px;font-family:'Cairo',sans-serif;font-size:15px;font-weight:600;cursor:pointer;border:none;border-radius:var(--radius);transition:all .25s;letter-spacing:.02em}
+.btn-primary{background:var(--black);color:var(--white)}
+.btn-primary:hover{background:var(--gray-8);transform:translateY(-1px)}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed;transform:none}
+.btn-gold{background:var(--gold);color:var(--black)}
+.btn-gold:hover{background:var(--gold-l)}
+.btn-outline{background:transparent;color:var(--black);border:1.5px solid var(--black)}
+.btn-outline:hover{background:var(--black);color:var(--white)}
+.btn-outline-white{background:transparent;color:white;border:1.5px solid white}
+.btn-outline-white:hover{background:white;color:var(--black)}
+.btn-ghost{background:transparent;color:var(--gray-6);border:1px solid var(--gray-2)}
+.btn-ghost:hover{border-color:var(--black);color:var(--black)}
+.btn-sm{padding:8px 18px;font-size:13px}
+.btn-full{width:100%}
+
+/* ─── Forms ─── */
+.form-group{display:flex;flex-direction:column;gap:6px}
+.form-label{font-size:13px;font-weight:600;color:var(--gray-6);letter-spacing:.04em}
+.form-input,.form-select,.form-textarea{width:100%;padding:12px 16px;border:1.5px solid var(--gray-2);border-radius:var(--radius);background:var(--white);font-family:'Cairo',sans-serif;font-size:15px;color:var(--black);transition:border-color .2s;outline:none;appearance:none}
+.form-input:focus,.form-select:focus,.form-textarea:focus{border-color:var(--gold)}
+.form-textarea{resize:vertical;min-height:80px}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.form-full{grid-column:1/-1}
+
+/* ─── Card ─── */
+.card{background:var(--white);border-radius:var(--radius);border:1px solid var(--gray-2);padding:24px}
+.card-title{font-size:16px;font-weight:700;margin-bottom:20px;padding-bottom:12px;border-bottom:1px solid var(--gray-2)}
+
+/* ─── Layout ─── */
+.container{max-width:1200px;margin:0 auto;padding:0 24px}
+.section{padding:72px 0}
+.bg-cream{background:var(--cream)}
+.sec-title{font-family:'Playfair Display',serif;font-size:clamp(26px,4vw,40px);font-weight:900;line-height:1.2;letter-spacing:-.01em}
+.white{color:var(--white)}
+.sec-sub{font-size:16px;color:var(--gray-6);margin-top:8px}
+.sec-header{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:32px;flex-wrap:wrap;gap:16px}
+.divider{border:none;border-top:1px solid var(--gray-2);margin:16px 0}
+.gold{color:var(--gold)}
+
+/* ─── Loading ─── */
+.loading-screen{display:flex;align-items:center;justify-content:center;height:60vh}
+.spinner{width:40px;height:40px;border:2px solid var(--gray-2);border-top-color:var(--gold);border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ─── Hero ─── */
+.hero{background:var(--black);min-height:82vh;display:flex;align-items:center;padding:80px 24px;position:relative;overflow:hidden}
+.hero-content{max-width:1200px;margin:0 auto;position:relative;z-index:2}
+.hero-tag{font-size:12px;font-weight:700;letter-spacing:.2em;color:var(--gold);text-transform:uppercase;margin-bottom:16px}
+.hero-title{font-family:'Playfair Display',serif;font-size:clamp(48px,8vw,96px);font-weight:900;color:var(--white);line-height:1.05;margin-bottom:20px}
+.hero-desc{font-size:18px;color:#999;margin-bottom:36px;max-width:420px}
+.hero-btns{display:flex;gap:16px;flex-wrap:wrap}
+
+/* ─── Categories ─── */
+.cats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:32px}
+.cat-card{display:flex;flex-direction:column;align-items:center;gap:12px;padding:36px 16px;background:var(--gray-1);border-radius:var(--radius);transition:all .3s;border:1.5px solid transparent;font-size:40px}
+.cat-card span{font-size:16px;font-weight:700;color:var(--black)}
+.cat-card:hover{border-color:var(--gold);background:var(--cream);transform:translateY(-4px)}
+
+/* ─── Features ─── */
+.features-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:32px}
+.feature{text-align:center}
+.feat-icon{display:flex;align-items:center;justify-content:center;width:60px;height:60px;margin:0 auto 16px;background:var(--cream);border-radius:50%;font-size:28px}
+.feature h3{font-size:16px;font-weight:700;margin-bottom:6px}
+.feature p{font-size:14px;color:var(--gray-6)}
+
+/* ─── Product Card ─── */
+.products-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:24px}
+.prod-card{display:flex;flex-direction:column;animation:fadeUp .4s ease both}
+.prod-card:hover{transform:translateY(-4px)}
+.pc-img{position:relative;overflow:hidden;aspect-ratio:3/4;background:var(--gray-1);border-radius:var(--radius)}
+.pc-img img{width:100%;height:100%;object-fit:cover;transition:transform .5s}
+.prod-card:hover .pc-img img{transform:scale(1.04)}
+.pc-ph{display:flex;align-items:center;justify-content:center;height:100%;font-size:60px;color:var(--gray-4)}
+.sold-out{position:absolute;top:12px;right:12px;background:var(--black);color:var(--white);font-size:11px;font-weight:700;padding:4px 10px;border-radius:2px}
+.pc-add{position:absolute;bottom:-48px;left:0;right:0;margin:0 12px;opacity:0;background:var(--gold);color:var(--black);border:none;padding:10px;font-family:'Cairo',sans-serif;font-size:13px;font-weight:700;cursor:pointer;border-radius:2px;transition:bottom .3s,opacity .3s}
+.prod-card:hover .pc-add{bottom:12px;opacity:1}
+.pc-info{padding:12px 4px}
+.pc-cat{font-size:11px;color:var(--gold);font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:4px}
+.pc-name{font-size:15px;font-weight:600;line-height:1.4;margin-bottom:6px}
+.pc-price{font-size:16px;font-weight:700;font-family:'Playfair Display',serif}
+
+/* ─── Page Hero ─── */
+.page-hero{background:var(--black);color:var(--white);padding:56px 0 40px;text-align:center}
+
+/* ─── Shop ─── */
+.shop-layout{display:grid;grid-template-columns:220px 1fr;gap:40px;padding:48px 0}
+.shop-sidebar{position:sticky;top:88px;align-self:start}
+.filter-title{font-size:14px;font-weight:700;letter-spacing:.08em;color:var(--gray-6);text-transform:uppercase;margin-bottom:12px;padding-bottom:12px;border-bottom:2px solid var(--black)}
+.filter-btn{display:block;width:100%;padding:9px 12px;text-align:right;background:none;border:1px solid transparent;border-radius:var(--radius);font-family:'Cairo',sans-serif;font-size:14px;font-weight:500;cursor:pointer;color:var(--gray-6);transition:all .15s;margin-bottom:4px}
+.filter-btn:hover{color:var(--black);border-color:var(--gray-2)}
+.filter-btn.active{background:var(--black);color:var(--white);border-color:var(--black)}
+.shop-count{font-size:13px;color:var(--gray-6);margin-bottom:20px}
+
+/* ─── Product Detail ─── */
+.breadcrumb{font-size:13px;color:var(--gray-4);margin-bottom:32px}
+.breadcrumb a{color:var(--gray-4)}
+.breadcrumb a:hover{color:var(--black)}
+.prod-detail{display:grid;grid-template-columns:1fr 1fr;gap:64px}
+.gallery-main{aspect-ratio:3/4;background:var(--gray-1);border-radius:var(--radius);overflow:hidden}
+.gallery-main img{width:100%;height:100%;object-fit:cover}
+.gallery-ph{display:flex;align-items:center;justify-content:center;height:100%;font-size:80px;color:var(--gray-4)}
+.gallery-thumbs{display:flex;gap:8px;margin-top:12px}
+.gallery-thumb{width:64px;height:80px;border:2px solid transparent;border-radius:var(--radius);overflow:hidden;cursor:pointer;background:var(--gray-1);padding:0}
+.gallery-thumb.active{border-color:var(--gold)}
+.gallery-thumb img{width:100%;height:100%;object-fit:cover}
+.prod-cat{font-size:11px;color:var(--gold);font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:6px}
+.prod-name{font-family:'Playfair Display',serif;font-size:32px;font-weight:900;line-height:1.2;margin-bottom:12px}
+.prod-price{font-size:28px;font-weight:700;font-family:'Playfair Display',serif;margin-bottom:16px}
+.prod-desc{font-size:15px;color:var(--gray-6);line-height:1.8;margin-bottom:16px}
+.opt-group{margin-bottom:24px}
+.opt-label{font-size:14px;font-weight:600;margin-bottom:10px;color:var(--gray-6)}
+.opt-chips{display:flex;flex-wrap:wrap;gap:8px}
+.size-chip,.color-chip{padding:8px 16px;border:1.5px solid var(--gray-2);border-radius:var(--radius);background:none;font-family:'Cairo',sans-serif;font-size:14px;font-weight:600;cursor:pointer;transition:all .2s}
+.size-chip:hover,.color-chip:hover{border-color:var(--black)}
+.size-chip.active{background:var(--black);color:var(--white);border-color:var(--black)}
+.color-chip.active{border-color:var(--gold);background:var(--cream)}
+.qty-ctrl{display:flex;align-items:center;border:1.5px solid var(--gray-2);width:fit-content;border-radius:var(--radius)}
+.qty-ctrl button{width:36px;height:36px;background:none;border:none;font-size:18px;cursor:pointer;font-family:'Cairo',sans-serif;color:var(--black)}
+.qty-ctrl button:hover{background:var(--gray-1)}
+.qty-ctrl span{width:44px;text-align:center;font-weight:700;font-size:15px;border-right:1.5px solid var(--gray-2);border-left:1.5px solid var(--gray-2);line-height:36px}
+.prod-actions{display:flex;flex-direction:column;gap:12px;margin-top:8px}
+.prod-meta{display:flex;flex-direction:column;gap:6px;margin-top:20px;font-size:13px;color:var(--gray-6)}
+
+/* ─── Cart ─── */
+.cart-layout{display:grid;grid-template-columns:1fr 320px;gap:32px;align-items:start}
+.cart-item{display:flex;gap:16px;align-items:center;padding:16px;border:1px solid var(--gray-2);border-radius:var(--radius);margin-bottom:12px;animation:fadeUp .3s ease both}
+.ci-img{width:72px;height:90px;flex-shrink:0;border-radius:var(--radius);overflow:hidden;background:var(--gray-1);display:flex;align-items:center;justify-content:center;font-size:28px}
+.ci-img img{width:100%;height:100%;object-fit:cover}
+.ci-info{flex:1}
+.ci-info h3{font-size:15px;font-weight:700;margin-bottom:4px}
+.ci-meta{font-size:12px;color:var(--gray-6);margin-bottom:6px}
+.ci-price{font-weight:700}
+.ci-ctrl{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.ci-sub{font-weight:700;font-size:15px;font-family:'Playfair Display',serif}
+.ci-del{background:none;border:none;cursor:pointer;font-size:18px;opacity:.6;transition:opacity .2s}
+.ci-del:hover{opacity:1}
+.cart-summary{position:sticky;top:88px}
+.sum-title{font-size:18px;font-weight:700;margin-bottom:20px}
+.sum-row{display:flex;justify-content:space-between;font-size:15px;margin-bottom:10px}
+.sum-total{font-size:18px;font-weight:700}
+
+/* ─── Checkout ─── */
+.checkout-layout{display:grid;grid-template-columns:1fr 360px;gap:32px;align-items:start}
+.checkout-sum{position:sticky;top:88px}
+.pay-opt{display:flex;align-items:center;gap:12px;padding:14px 16px;border:1.5px solid var(--gray-2);border-radius:var(--radius);cursor:pointer;font-size:15px;font-weight:600;transition:all .2s;margin-bottom:10px}
+.pay-opt input{display:none}
+.pay-opt.active{border-color:var(--gold);background:var(--cream)}
+.co-item{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.co-img{width:48px;height:60px;border-radius:var(--radius);overflow:hidden;background:var(--gray-1);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:22px}
+.co-img img{width:100%;height:100%;object-fit:cover}
+
+/* ─── Auth ─── */
+.auth-page{min-height:calc(100vh - 68px);display:flex;align-items:center;justify-content:center;background:var(--cream);padding:24px}
+.auth-card{background:var(--white);border:1px solid var(--gray-2);border-radius:4px;padding:48px 40px;width:100%;max-width:440px;box-shadow:var(--shadow-lg);animation:fadeUp .4s ease}
+.auth-logo{font-family:'Playfair Display',serif;font-size:28px;font-weight:900;color:var(--gold);letter-spacing:.1em;text-align:center;margin-bottom:8px}
+.auth-title{font-size:22px;font-weight:700;text-align:center;margin-bottom:24px}
+.auth-divider{text-align:center;position:relative;color:var(--gray-4);font-size:13px;margin:16px 0}
+.auth-divider::before,.auth-divider::after{content:"";position:absolute;top:50%;width:42%;height:1px;background:var(--gray-2)}
+.auth-divider::before{right:0}.auth-divider::after{left:0}
+.auth-footer{text-align:center;margin-top:20px;font-size:14px;color:var(--gray-6)}
+.auth-footer a{color:var(--black);font-weight:700}
+
+/* ─── Orders ─── */
+.orders-list{display:flex;flex-direction:column;gap:12px}
+.order-card{display:flex;align-items:center;gap:16px;padding:20px;border:1px solid var(--gray-2);border-radius:var(--radius);transition:all .2s;animation:fadeUp .3s ease both}
+.order-card:hover{border-color:var(--gold);transform:translateX(-4px)}
+.oc-icon{width:48px;height:48px;border-radius:50%;background:var(--cream);display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0}
+.oc-info{flex:1}
+.oc-num{font-weight:700;font-size:15px;font-family:'Playfair Display',serif}
+.oc-count{font-size:13px;color:var(--gray-6);margin-top:2px}
+.oc-meta{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.oc-total{font-weight:700;font-size:15px}
+
+/* ─── Order Detail ─── */
+.od-header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:16px;margin-bottom:24px}
+.progress-card{margin-bottom:0}
+.progress-steps{display:flex;align-items:flex-start;justify-content:space-between;position:relative}
+.progress-steps::before{content:"";position:absolute;top:16px;left:0;right:0;height:2px;background:var(--gray-2);z-index:0}
+.progress-step{display:flex;flex-direction:column;align-items:center;gap:8px;flex:1;position:relative;z-index:1}
+.progress-step p{font-size:11px;font-weight:600;color:var(--gray-4);text-align:center}
+.progress-step.done p,.progress-step.current p{color:var(--black)}
+.progress-step.current p{color:var(--gold)}
+.prog-dot{width:32px;height:32px;border-radius:50%;background:var(--gray-2);color:var(--gray-6);display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+.progress-step.done .prog-dot{background:var(--black);color:var(--white)}
+.progress-step.current .prog-dot{background:var(--gold);color:var(--black)}
+.od-item{display:flex;align-items:center;gap:16px;padding:12px 0;border-bottom:1px solid var(--gray-1)}
+.od-item:last-child{border-bottom:none}
+.od-img{width:56px;height:70px;border-radius:var(--radius);overflow:hidden;background:var(--gray-1);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:24px}
+.od-img img{width:100%;height:100%;object-fit:cover}
+
+/* ─── Badge ─── */
+.badge{display:inline-block;padding:4px 10px;border-radius:100px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.badge-warn{background:#fff3cd;color:#856404}
+.badge-info{background:#d1ecf1;color:#0c5460}
+.badge-gray{background:#d6d8d9;color:#1b1e21}
+.badge-blue{background:#cce5ff;color:#004085}
+.badge-success{background:#d4edda;color:#155724}
+.badge-error{background:#f8d7da;color:#721c24}
+
+/* ─── Empty State ─── */
+.empty-state{text-align:center;padding:80px 24px;display:flex;flex-direction:column;align-items:center;gap:16px}
+.empty-state h3{font-size:20px;font-weight:700}
+.empty-state p{color:var(--gray-6)}
+
+/* ─── Toast ─── */
+.toast{position:fixed;top:80px;right:50%;transform:translateX(50%) translateY(-20px);background:var(--black);color:var(--white);padding:12px 24px;border-radius:4px;font-size:14px;font-weight:600;z-index:9999;opacity:0;transition:all .3s;white-space:nowrap}
+.toast.show{opacity:1;transform:translateX(50%) translateY(0)}
+.toast.error{background:var(--err)}
+
+/* ─── Footer ─── */
+footer{background:var(--black);color:var(--white);padding:48px 0 0}
+.footer-inner{max-width:1200px;margin:0 auto;padding:0 24px;display:grid;grid-template-columns:2fr 1fr 1fr;gap:48px;padding-bottom:40px}
+.footer-logo{font-family:'Playfair Display',serif;font-size:24px;font-weight:900;margin-bottom:12px;color:var(--white)}
+.footer-logo span{color:var(--gold);font-size:11px;margin-right:4px}
+.footer-inner p{color:var(--gray-4);font-size:14px}
+.footer-col h4{font-size:11px;font-weight:700;letter-spacing:.12em;color:var(--gold);text-transform:uppercase;margin-bottom:14px}
+.footer-col a{display:block;color:var(--gray-4);font-size:14px;padding:4px 0;transition:color .2s}
+.footer-col a:hover{color:var(--white)}
+.footer-bottom{border-top:1px solid #2a2a2a;padding:16px 24px;text-align:center;color:var(--gray-6);font-size:13px;max-width:1200px;margin:0 auto}
+
+/* ─── Animations ─── */
+@keyframes fadeUp{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}
+
+/* ─── Responsive ─── */
+@media(max-width:768px){
+  .nav-links{display:none;position:fixed;top:68px;right:0;width:100%;background:var(--white);flex-direction:column;padding:16px 24px 24px;gap:0;border-bottom:1px solid var(--gray-2);box-shadow:var(--shadow)}
+  .nav-links.open{display:flex}
+  .nav-links a{padding:14px 0;border-bottom:1px solid var(--gray-1)}
+  .hamburger{display:flex}
+  .nav-logo{margin-left:0}
+  .nav-inner{gap:16px}
+  .cats-grid{grid-template-columns:repeat(2,1fr)}
+  .features-grid{grid-template-columns:repeat(2,1fr)}
+  .shop-layout{grid-template-columns:1fr;padding:24px 0}
+  .shop-sidebar{position:static}
+  .prod-detail{grid-template-columns:1fr;gap:32px}
+  .prod-name{font-size:24px}
+  .cart-layout{grid-template-columns:1fr}
+  .cart-item{flex-wrap:wrap}
+  .ci-ctrl{flex-direction:row;width:100%;justify-content:space-between}
+  .checkout-layout{grid-template-columns:1fr}
+  .form-grid{grid-template-columns:1fr}
+  .form-full{grid-column:1}
+  .checkout-sum{position:static}
+  .footer-inner{grid-template-columns:1fr 1fr;gap:32px}
+  .progress-step p{font-size:9px}
+  .prog-dot{width:24px;height:24px;font-size:10px}
+}
+@media(max-width:480px){
+  .products-grid{grid-template-columns:repeat(2,1fr);gap:12px}
+  .hero{min-height:70vh}
+  .auth-card{padding:32px 20px}
+  .footer-inner{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<nav id="nav"></nav>
+<main id="app"></main>
+
+<footer>
+  <div class="footer-inner">
+    <div>
+      <div class="footer-logo">LUXE <span>أزياء</span></div>
+      <p>أحدث صيحات الموضة العصرية، جودة لا تُضاهى</p>
+    </div>
+    <div class="footer-col">
+      <h4>المتجر</h4>
+      <a href="#/shop">جميع المنتجات</a>
+      <a href="#/shop?cat=men">رجالي</a>
+      <a href="#/shop?cat=women">حريمي</a>
+      <a href="#/shop?cat=kids">أطفال</a>
+    </div>
+    <div class="footer-col">
+      <h4>الحساب</h4>
+      <a href="#/profile">ملفي الشخصي</a>
+      <a href="#/orders">طلباتي</a>
+      <a href="#/cart">السلة</a>
+    </div>
+  </div>
+  <div class="footer-bottom">© 2026 LUXE أزياء — جميع الحقوق محفوظة</div>
+</footer>
+
+</body>
+</html>
